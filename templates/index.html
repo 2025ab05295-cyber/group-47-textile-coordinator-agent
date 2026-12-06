@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en" data-interpreter="{{ interpreter }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Textile Recycling Coordinator · Group 47</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script defer src="{{ url_for('static', filename='chat.js') }}"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="masthead-inner">
+      <div>
+        <p class="group">Group 47 · Conversational AI</p>
+        <h1>Textile Recycling Coordinator</h1>
+      </div>
+      <div class="mode" id="mode">{{ 'Demo interpreter' if interpreter == 'demo' else 'Qwen3 configured' }}</div>
+    </div>
+  </header>
+  <main class="workspace">
+    <section class="panel conversation" aria-labelledby="chat-title">
+      <div class="panel-heading">
+        <h2 id="chat-title">Operator chat</h2>
+        <p>Register intake, check compatibility, or trace a simulated output lot.</p>
+      </div>
+      <div class="messages" id="messages" role="log" aria-label="Conversation">
+        <article class="message assistant">Try registering a cotton batch, then check whether it can be mixed with T103.</article>
+      </div>
+      <div class="controls">
+        <div class="examples" aria-label="Example requests">
+          <button type="button" data-example="Register T101, 100% cotton, 50 kg.">Register T101</button>
+          <button type="button" data-example="Can I mix it with T103?">Check a mix</button>
+          <button type="button" data-example="Create an output lot from T101 and T103.">Create a lot</button>
+        </div>
+        <form id="chat-form">
+          <label class="sr-only" for="message">Operator message</label>
+          <input id="message" autocomplete="off" maxlength="1000" placeholder="Enter an operator request…" required>
+          <button class="send" id="send" type="submit">Send</button>
+        </form>
+        <p class="form-status" id="progress" role="status"></p>
+      </div>
+    </section>
+    <aside class="records" aria-label="Recycling records">
+      <section class="panel inventory">
+        <div class="panel-heading">
+          <h2>Intake batches</h2>
+          <p id="batch-summary">Loading records…</p>
+        </div>
+        <div class="table-wrap">
+          <table aria-label="Intake batches">
+            <thead><tr><th>Batch</th><th>Status</th><th>Received</th><th>Available</th></tr></thead>
+            <tbody id="batches"></tbody>
+          </table>
+        </div>
+      </section>
+      <section class="panel lots">
+        <div class="panel-heading">
+          <h2>Output lots</h2>
+          <p>Simulated records with their original batch IDs.</p>
+        </div>
+        <div id="output-lots" class="lot-list"></div>
+      </section>
+    </aside>
+  </main>
+</body>
+</html>
