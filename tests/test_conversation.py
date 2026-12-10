@@ -82,8 +82,9 @@ class ConversationTests(unittest.TestCase):
         response = self.client.get("/records")
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.get_json()["status"], "failed")
+        # The reply names the problem and says nothing was changed; it never claims success.
         self.assertEqual(self.ask("Can I mix T102 with T103?", "failed"),
-                         "The request could not be completed. Please try again.")
+                         "The record file is unavailable or damaged. Nothing was changed.")
 
     def test_wrongly_shaped_records_do_not_crash(self):
         self.path.write_text("{}")
