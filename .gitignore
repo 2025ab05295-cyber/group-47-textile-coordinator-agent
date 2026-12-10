@@ -1,8 +1,13 @@
 .env
 .venv/
 venv/
+# Runtime records, audit log and backups. The seed file is created on first start.
 data/
 __pycache__/
 *.pyc
+.pytest_cache/
 .DS_Store
 .idea/
+*.zip
+*.mp4
+report/_build/
