@@ -9,14 +9,24 @@ ID = r"\b[A-Z][A-Z0-9-]*\d[A-Z0-9-]*\b"
 NUMBER = r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)"
 WEIGHT = re.compile(rf"(?<![\w.,])({NUMBER})\s*(kgs?|kilograms?|kilos?|tonnes?|tons?|t)\b", re.I)
 PERCENT = re.compile(rf"(?<![\w.,])({NUMBER})\s*%\s*([a-z]+)", re.I)
-UNKNOWN = re.compile(r"\b(unknown|not known|undeclared|unlabell?ed)\b", re.I)
+UNKNOWN = re.compile(r"\b(unknown|not known|undeclared|unlabell?ed|no composition|don'?t know)\b", re.I)
 # Free text after these words is a reason, not a list of records.
 REASON_START = re.compile(r"\b(?:because|due to|since|reason\s*:)\s*", re.I)
 # Supplier names can look like IDs (for example B2B), so they are not record references.
 SUPPLIER = re.compile(r"\b(?:supplier|vendor)\s*:?\s*[A-Za-z0-9&'-]+", re.I)
 STATUS_WORDS = {"ON_HOLD": r"\bhold", "REJECTED": r"\breject", "AVAILABLE": r"\brelease"}
-ACTIONS = ("register_batch", "check_mix", "set_disposition", "create_output_lot", "trace_output_lot", "help")
+ACTIONS = ("register_batch", "check_mix", "set_disposition", "create_output_lot",
+           "trace_output_lot", "query_batch", "list_batches", "explain_disposition", "help")
 STATUSES = {"hold": "ON_HOLD", "reject": "REJECTED", "release": "AVAILABLE"}
+# Status words operators use when asking for a list, e.g. "list batches on hold".
+LIST_FILTERS = (
+    (r"\b(?:on hold|held|hold)\b", "ON_HOLD"),
+    (r"\bavailable\b", "AVAILABLE"),
+    (r"\brejected\b", "REJECTED"),
+    (r"\bconsumed\b", "CONSUMED"),
+)
+# Short names operators type for a fibre.
+FIBRE_ALIASES = {"poly": "polyester", "pet": "polyester"}
 SCHEMA = {
     "type": "object",
     "additionalProperties": False,
@@ -26,7 +36,7 @@ SCHEMA = {
         "ids": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
         "weight_kg": {"type": ["number", "null"]},
         "composition": {"type": ["object", "null"], "additionalProperties": {"type": "number"}},
-        "status": {"enum": [*STATUSES.values(), None]},
+        "status": {"enum": [*STATUSES.values(), "CONSUMED", None]},
         "reason": {"type": ["string", "null"]},
     },
 }
@@ -41,6 +51,10 @@ Actions:
 - set_disposition: explicit hold, reject, or release request. Copy the stated reason word for
   word, and use null if no reason is stated.
 - trace_output_lot: ask which source batches went into an output lot, or which lot a batch went into.
+- query_batch: ask for the status or details of one batch.
+- list_batches: ask to list batches. Put the status filter in status (ON_HOLD, AVAILABLE, REJECTED or
+  CONSUMED), or null for all.
+- explain_disposition: ask why a batch has its current status.
 - help: unclear or unsupported request.
 Put every batch or lot identifier named in the request into ids, in order, including duplicates.
 Do not include identifiers that appear only inside a reason or a supplier name.
@@ -74,10 +88,10 @@ def parse_composition(message):
     """Return (composition or None, error or None) from stated percentages only."""
     pairs = PERCENT.findall(message)
     if pairs:
-        names = [fibre.lower() for _, fibre in pairs]
+        names = [FIBRE_ALIASES.get(fibre.lower(), fibre.lower()) for _, fibre in pairs]
         if len(set(names)) != len(names):
             return None, "List each fibre only once."
-        return {fibre.lower(): float(percent) for percent, fibre in pairs}, None
+        return {name: float(percent) for name, (percent, _) in zip(names, pairs)}, None
     if UNKNOWN.search(message):
         return {}, None
     return None, None
@@ -98,6 +112,13 @@ def intake_fields(message):
     return fields
 
 
+def list_filter(message):
+    for pattern, status in LIST_FILTERS:
+        if re.search(pattern, message, re.I):
+            return status
+    return None
+
+
 def interpret_demo(message):
     """Recognize the documented examples and common variants without a model."""
     lower = message.lower()
@@ -106,6 +127,13 @@ def interpret_demo(message):
         return {"intent": "register_batch", **intake_fields(message)}
     if re.match(r"^(?:where|trace|show (?:the )?sources|what went into)\b", lower):
         return {"intent": "trace_output_lot", "ids": ids}
+    if re.match(r"^(?:why|what(?:'s| is| was) the reason)\b", lower):
+        return {"intent": "explain_disposition", "ids": ids}
+    if re.match(r"^(?:please\s+)?(?:list|show|which|how many)\b", lower) and re.search(r"\bbatch(?:es)?\b", lower) and not ids:
+        return {"intent": "list_batches", "ids": [], "status": list_filter(message)}
+    if re.search(r"\b(?:status|details|info|information)\b", lower) or re.match(r"^(?:show|tell me about)\b", lower):
+        if ids or re.search(r"\b(?:it|this batch|that batch)\b", lower):
+            return {"intent": "query_batch", "ids": ids}
     status = re.match(r"^(?:please\s+)?(?:put\b.*?\bon\s+)?(hold|reject|release)\b", lower)
     if status:
         return {"intent": "set_disposition", "ids": ids, "status": STATUSES[status[1]], "reason": parse_reason(message)}
@@ -134,7 +162,9 @@ def verify_fields(action, message):
         elif stated is None or sorted(action["composition"].values()) != sorted(stated.values()):
             action["composition"] = None
     status = action.get("status")
-    if status and not re.search(STATUS_WORDS.get(status, r"$^"), message, re.I):
+    if action.get("intent") == "list_batches":
+        action["status"] = list_filter(message)
+    elif status and not re.search(STATUS_WORDS.get(status, r"$^"), message, re.I):
         action["status"] = None
     return action
 
