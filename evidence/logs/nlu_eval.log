@@ -1,0 +1,12 @@
+$ <python-env>\python.exe eval/run_eval.py
+rule-based: intent 0.867, macro-F1 0.89, ids 0.867, slots 1.0, out-of-scope acted on 0/8, median 0.019 ms
+  miss: {'text': 'T101 and T103, can they go together?', 'expected': 'check_mix', 'got': 'help'}
+  miss: {'text': 'I want to know whether T101 is okay with T103', 'expected': 'check_mix', 'got': 'help'}
+  miss: {'text': 'Put T102 aside, the bale is wet', 'expected': 'set_disposition', 'got': 'help'}
+  miss: {'text': 'get rid of T104, it is contaminated', 'expected': 'set_disposition', 'got': 'help'}
+  miss: {'text': 'what happened to T104', 'expected': 'explain_disposition', 'got': 'help'}
+  miss: {'text': 'new bale T301: all cotton, 25 kg', 'expected': 'register_batch', 'got': 'help'}
+  miss: {'text': 'make a lot out of T101 plus T103', 'expected': 'create_output_lot', 'got': 'help'}
+  miss: {'text': 'which lot did T101 end up in', 'expected': 'trace_output_lot', 'got': 'help'}
+
+exit code: 0

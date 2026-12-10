@@ -1,0 +1,14 @@
+$ <python-env>\python.exe scripts/run_scenarios.py
+UC1_register_and_classify: success, success, success, clarification, success, success
+UC2_block_incompatible_mix: success, failed, failed, success
+UC3_lot_with_approval_multi_turn: success, success, pending_approval, simulated, failed
+UC4_hold_release_and_explain: success, failed, success, success, success, success
+UC5_trace_lot_to_sources: success, pending_approval, success, pending_approval, simulated, success, success, success
+NEG_edge_inputs: clarification, failed, failed, failed, clarification, clarification, clarification, clarification
+FAULT_failure_injection: failed, failed, failed, failed
+Transcripts written to evidence\transcripts
+[2026-12-10 17:01:51,181] ERROR in app: Storage failure: The record file could not be written. Nothing was changed.
+[2026-12-10 17:01:51,195] ERROR in app: Storage failure: The record file is unavailable or damaged. Nothing was changed.
+[2026-12-10 17:01:51,218] WARNING in app: Ollama unavailable or returned an invalid request. Using the demo interpreter.
+
+exit code: 0
