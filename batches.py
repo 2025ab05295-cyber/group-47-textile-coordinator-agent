@@ -11,7 +11,15 @@ from threading import Lock
 
 
 class RuleError(ValueError):
-    """A request the operator can correct."""
+    """A request the operator can correct.
+
+    ``field`` names the intake field that was rejected (``ids``, ``weight_kg`` or
+    ``composition``), so the conversation can keep the other details and ask again.
+    """
+
+    def __init__(self, message, field=None):
+        super().__init__(message)
+        self.field = field
 
 
 def timestamp():
@@ -21,19 +29,19 @@ def timestamp():
 def classify(composition):
     """Validate declared fibre percentages and return the demo classification."""
     if not isinstance(composition, dict):
-        raise RuleError("Provide fibre names and their percentages.")
+        raise RuleError("Provide fibre names and their percentages.", "composition")
     if not composition:
         return "UNKNOWN", {}
     fibres = {}
     for name, percent in composition.items():
         name = name.strip().lower()
         if not name or type(percent) not in (int, float) or not 0 < percent <= 100:
-            raise RuleError("Each fibre needs a name and a percentage greater than 0 and at most 100.")
+            raise RuleError("Each fibre needs a name and a percentage greater than 0 and at most 100.", "composition")
         if name in fibres:
-            raise RuleError("List each fibre only once.")
+            raise RuleError("List each fibre only once.", "composition")
         fibres[name] = percent
     if not math.isclose(sum(fibres.values()), 100, rel_tol=0, abs_tol=1e-6):
-        raise RuleError("Fibre percentages must total 100%. Please check the composition.")
+        raise RuleError("Fibre percentages must total 100%. Please check the composition.", "composition")
     if len(fibres) > 1:
         return "BLEND", fibres
     fibre = next(iter(fibres))
@@ -42,15 +50,15 @@ def classify(composition):
 
 def intake(batch_id, weight_kg, composition):
     if not isinstance(batch_id, str) or not re.fullmatch(r"[A-Z][A-Z0-9-]{0,19}", batch_id):
-        raise RuleError("Enter a valid batch ID, such as T101.")
+        raise RuleError("Enter a valid batch ID, such as T101.", "ids")
     if type(weight_kg) not in (int, float):
-        raise RuleError("Enter a positive intake weight in kg.")
+        raise RuleError("Enter a positive intake weight in kg.", "weight_kg")
     try:
         weight_kg = float(weight_kg)
     except OverflowError:
         weight_kg = math.inf
     if not 0 < weight_kg < math.inf:
-        raise RuleError("Enter a finite, positive intake weight in kg.")
+        raise RuleError("Enter a finite, positive intake weight in kg.", "weight_kg")
     category, fibres = classify(composition)
     status = "AVAILABLE" if category in {"COTTON", "POLYESTER"} else "ON_HOLD"
     reason = {
@@ -133,7 +141,7 @@ class BatchStore:
         with self.lock:
             records = self._read()
             if batch_id in records["batches"]:
-                raise RuleError(f"Batch {batch_id} already exists. Use a unique batch ID.")
+                raise RuleError(f"Batch {batch_id} already exists. Use a unique batch ID.", "ids")
             records["batches"][batch_id] = batch
             self._write(records)
         return batch
@@ -180,6 +188,14 @@ class BatchStore:
             # Commit the lot and statuses together so traceability survives a failed write.
             self._write(records)
         return lot
+
+    def trace_batch(self, batch_id):
+        """Forward traceability: the batch and every output lot that consumed it."""
+        records = self.overview()
+        if batch_id not in records["batches"]:
+            raise RuleError(f"No output lot or batch named {batch_id} was found. Please check the ID.")
+        lots = [lot for lot in records["output_lots"].values() if batch_id in lot["source_batch_ids"]]
+        return records["batches"][batch_id], lots
 
     def trace(self, lot_id):
         records = self.overview()

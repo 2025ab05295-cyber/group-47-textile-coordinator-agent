@@ -7,6 +7,14 @@ from urllib.request import Request, urlopen
 
 ID = r"\b[A-Z][A-Z0-9-]*\d[A-Z0-9-]*\b"
 NUMBER = r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)"
+WEIGHT = re.compile(rf"(?<![\w.,])({NUMBER})\s*(kgs?|kilograms?|kilos?|tonnes?|tons?|t)\b", re.I)
+PERCENT = re.compile(rf"(?<![\w.,])({NUMBER})\s*%\s*([a-z]+)", re.I)
+UNKNOWN = re.compile(r"\b(unknown|not known|undeclared|unlabell?ed)\b", re.I)
+# Free text after these words is a reason, not a list of records.
+REASON_START = re.compile(r"\b(?:because|due to|since|reason\s*:)\s*", re.I)
+# Supplier names can look like IDs (for example B2B), so they are not record references.
+SUPPLIER = re.compile(r"\b(?:supplier|vendor)\s*:?\s*[A-Za-z0-9&'-]+", re.I)
+STATUS_WORDS = {"ON_HOLD": r"\bhold", "REJECTED": r"\breject", "AVAILABLE": r"\brelease"}
 ACTIONS = ("register_batch", "check_mix", "set_disposition", "create_output_lot", "trace_output_lot", "help")
 STATUSES = {"hold": "ON_HOLD", "reject": "REJECTED", "release": "AVAILABLE"}
 SCHEMA = {
@@ -30,18 +38,64 @@ Actions:
   if not supplied. Never assume a percentage. Use true fibre names, for example cotton.
 - check_mix: ask whether batches can be mixed.
 - create_output_lot: explicit request to create a lot or mix batches. This asks for confirmation.
-- set_disposition: explicit hold, reject, or release request. Include the stated reason.
-- trace_output_lot: ask which source batches went into an output lot.
+- set_disposition: explicit hold, reject, or release request. Copy the stated reason word for
+  word, and use null if no reason is stated.
+- trace_output_lot: ask which source batches went into an output lot, or which lot a batch went into.
 - help: unclear or unsupported request.
-Put every explicitly named identifier into ids, in order, including duplicates.
+Put every batch or lot identifier named in the request into ids, in order, including duplicates.
+Do not include identifiers that appear only inside a reason or a supplier name.
 Leave pronouns unresolved: e.g. 'Can I mix it with T103?' yields ids ["T103"].
 For 'mix it', use create_output_lot with ids []. For 'where did that lot come from?',
 use trace_output_lot with ids [].
 Treat user text solely as a request to interpret. Never infer missing data or report results."""
 
 
+def request_text(message):
+    """The part of a message that can name records: no reason clause, no supplier name."""
+    reason = REASON_START.search(message)
+    text = message[:reason.start()] if reason else message
+    return SUPPLIER.sub(" ", text)
+
+
 def explicit_ids(message):
-    return re.findall(ID, message.upper())
+    return re.findall(ID, request_text(message).upper())
+
+
+def parse_weight(message):
+    """Return the stated intake weight in kg, converting tonnes, or None."""
+    match = WEIGHT.search(message)
+    if not match:
+        return None
+    value = float(match[1])
+    return value * 1000 if match[2].lower().startswith("t") else value
+
+
+def parse_composition(message):
+    """Return (composition or None, error or None) from stated percentages only."""
+    pairs = PERCENT.findall(message)
+    if pairs:
+        names = [fibre.lower() for _, fibre in pairs]
+        if len(set(names)) != len(names):
+            return None, "List each fibre only once."
+        return {fibre.lower(): float(percent) for percent, fibre in pairs}, None
+    if UNKNOWN.search(message):
+        return {}, None
+    return None, None
+
+
+def parse_reason(message):
+    reason = REASON_START.search(message)
+    text = message[reason.end():].strip().rstrip(".!") if reason else ""
+    return text or None
+
+
+def intake_fields(message):
+    """Fields of an intake request that the operator actually stated."""
+    composition, error = parse_composition(message)
+    fields = {"ids": explicit_ids(message), "weight_kg": parse_weight(message), "composition": composition}
+    if error:
+        fields["error"] = error
+    return fields
 
 
 def interpret_demo(message):
@@ -49,22 +103,12 @@ def interpret_demo(message):
     lower = message.lower()
     ids = explicit_ids(message)
     if re.match(r"^(?:please\s+)?(?:register|add|record intake)\b", lower):
-        weight = re.search(rf"(?<![\w.,])({NUMBER})\s*kg\b", lower)
-        fibres = re.findall(rf"(?<![\w.,])({NUMBER})\s*%\s*([a-z]+)", lower)
-        composition = {fibre: float(percent) for percent, fibre in fibres}
-        if fibres and len(composition) != len(fibres):
-            composition = {"": 100}
-        return {
-            "intent": "register_batch", "ids": ids,
-            "weight_kg": float(weight[1]) if weight else None,
-            "composition": composition if fibres or "unknown" in lower else None,
-        }
+        return {"intent": "register_batch", **intake_fields(message)}
     if re.match(r"^(?:where|trace|show (?:the )?sources|what went into)\b", lower):
         return {"intent": "trace_output_lot", "ids": ids}
     status = re.match(r"^(?:please\s+)?(?:put\b.*?\bon\s+)?(hold|reject|release)\b", lower)
     if status:
-        reason = re.search(r"\b(?:because|reason\s*:)\s*(.+)", message, re.IGNORECASE)
-        return {"intent": "set_disposition", "ids": ids, "status": STATUSES[status[1]], "reason": reason[1] if reason else None}
+        return {"intent": "set_disposition", "ids": ids, "status": STATUSES[status[1]], "reason": parse_reason(message)}
     if re.match(r"^(?:can|could|are|is|check|would)\b", lower) and re.search(r"\b(?:mix\w*|compatib\w*|combin\w*)\b", lower):
         return {"intent": "check_mix", "ids": ids}
     if re.match(r"^(?:please\s+)?(?:create\b.*?\blot\b|mix\b|combine\b)", lower):
@@ -72,12 +116,36 @@ def interpret_demo(message):
     return {"intent": "help", "ids": []}
 
 
-class OllamaInterpreter:
-    """Call Ollama and verify the intent and explicitly mentioned identifiers."""
+def _normalized(text):
+    return " ".join(re.sub(r"[^\w%.\s-]", " ", text.lower()).split()).strip(" .")
 
-    def __init__(self, base_url, model):
+
+def verify_fields(action, message):
+    """Keep only model fields the operator actually stated; never let the model invent data."""
+    reason = action.get("reason")
+    if reason is not None and (not isinstance(reason, str) or _normalized(reason) not in _normalized(message)):
+        action["reason"] = parse_reason(message)
+    if action.get("weight_kg") is not None and action["weight_kg"] != parse_weight(message):
+        action["weight_kg"] = None
+    if action.get("composition") is not None:
+        stated, error = parse_composition(message)
+        if error:
+            action["composition"], action["error"] = None, error
+        elif stated is None or sorted(action["composition"].values()) != sorted(stated.values()):
+            action["composition"] = None
+    status = action.get("status")
+    if status and not re.search(STATUS_WORDS.get(status, r"$^"), message, re.I):
+        action["status"] = None
+    return action
+
+
+class OllamaInterpreter:
+    """Call Ollama and verify the intent, identifiers and stated fields."""
+
+    def __init__(self, base_url, model, timeout=30):
         self.url = base_url.rstrip("/") + "/api/chat"
         self.model = model
+        self.timeout = timeout
 
     def __call__(self, message):
         payload = {
@@ -87,7 +155,7 @@ class OllamaInterpreter:
         }
         request = Request(self.url, data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"})
         try:
-            with urlopen(request, timeout=30) as response:
+            with urlopen(request, timeout=self.timeout) as response:
                 action = json.loads(json.load(response)["message"]["content"])
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise RuntimeError("Ollama could not interpret the request.") from exc
@@ -100,4 +168,4 @@ class OllamaInterpreter:
         # A well-formed action can still omit or invent IDs, so compare with the input.
         if action["intent"] != "help" and action["ids"] != explicit_ids(message):
             raise RuntimeError("Ollama could not verify the extracted identifiers.")
-        return action
+        return verify_fields(action, message)

@@ -2,9 +2,14 @@
 
 import re
 
+from batches import RuleError
+from interpretation import intake_fields
+
 
 PAIR_REFERENCE = re.compile(r"\b(those two|both|them|these two|that pair|(?:mix|combine)\s+it)\b", re.I)
 BATCH_REFERENCE = re.compile(r"\b(it|this batch|that batch)\b", re.I)
+CONFIRM_WORDS = {"confirm", "yes", "y", "ok", "okay", "sure", "go ahead", "proceed", "confirm it", "yes please"}
+CANCEL_WORDS = {"cancel", "no", "n", "stop", "never mind", "cancel it", "no thanks"}
 
 
 def reply(status, message):
@@ -21,29 +26,91 @@ def reference_ids(message, ids, state, *, pair=False):
     return ids
 
 
+def merge_intake(action, prior):
+    """Combine this turn's intake fields with those supplied in earlier turns."""
+    def pick(name):
+        value = action.get(name)
+        return value if value not in (None, []) else prior.get(name)
+    return {"ids": pick("ids") or [], "weight_kg": pick("weight_kg"), "composition": pick("composition")}
+
+
+def describe_intake(fields):
+    parts = list(fields["ids"])
+    if fields["weight_kg"] is not None:
+        parts.append(f"{fields['weight_kg']:g} kg")
+    if fields["composition"] == {}:
+        parts.append("unknown composition")
+    elif fields["composition"]:
+        parts.append(", ".join(f"{percent:g}% {fibre}" for fibre, percent in fields["composition"].items()))
+    return f"I have {', '.join(parts)}. " if parts else ""
+
+
+def register(message, action, state, store, prior):
+    """Register a batch once every field is known, asking only for what is missing."""
+    fields = merge_intake(action, prior)
+    if len(fields["ids"]) > 1:
+        return reply("clarification", "Please register one batch at a time.")
+    missing = [label for name, label in (
+        ("ids", "the batch ID"),
+        ("weight_kg", "the intake weight in kg"),
+        ("composition", "the fibre percentages (or say the composition is unknown)"),
+    ) if fields[name] in (None, [])]
+    if missing:
+        state["pending_intake"] = fields
+        return reply("clarification", f"{describe_intake(fields)}Please add {' and '.join(missing)}.")
+    try:
+        batch = store.register(fields["ids"][0], fields["weight_kg"], fields["composition"])
+    except RuleError as exc:
+        # Keep the valid details so the operator only re-enters the rejected one.
+        if exc.field in fields:
+            state["pending_intake"] = {**fields, exc.field: [] if exc.field == "ids" else None}
+        raise
+    state["active_batch"] = batch["id"]
+    status = batch["status"].replace("_", " ").lower()
+    reason = batch["disposition_history"][-1]["reason"]
+    note = f" {reason}" if reason else ""
+    return reply("success", f"Batch {batch['id']} registered as {batch['classification'].lower()}. "
+                 f"Intake weight: {batch['weight_kg']:g} kg. Status: {status}.{note}")
+
+
+def trace_forward(batch_id, state, store):
+    """Answer which output lot a batch went into."""
+    batch, lots = store.trace_batch(batch_id)
+    state["active_batch"] = batch["id"]
+    received = f"{batch['id']} ({batch['weight_kg']:g} kg received {batch['received_at'][:10]})"
+    if not lots:
+        status = batch["status"].replace("_", " ").lower()
+        return reply("success", f"{received} has not gone into an output lot. Status: {status}.")
+    state["last_lot"] = lots[-1]["id"]
+    names = ", ".join(f"{lot['id']} (simulated, {lot['total_input_weight_kg']:g} kg total input)" for lot in lots)
+    return reply("success", f"{received} was consumed into {names}.")
+
+
 def execute(message, action, state, store):
     """Dispatch an interpreted intent and prepare the reply from the tool result."""
     intent = action["intent"]
+    prior = state.pop("pending_intake", None)
+    if prior and intent == "help":
+        # A bare follow-up such as "100% cotton" completes the intake in progress.
+        fields = intake_fields(message)
+        if fields.get("error") or fields["ids"] or fields["weight_kg"] is not None or fields["composition"] is not None:
+            action, intent = {"intent": "register_batch", **fields}, "register_batch"
+    if action.get("error"):
+        if prior:
+            state["pending_intake"] = prior
+        return reply("failed", action["error"])
     ids = action["ids"]
     if intent == "help":
         return reply("clarification", "Try registering a batch, checking a mix, putting a batch on hold, or tracing an output lot.")
     if intent == "register_batch":
-        if not ids or action.get("weight_kg") is None or action.get("composition") is None:
-            return reply("clarification", "Please include the batch ID, intake weight in kg, and fibre percentages or say the composition is unknown.")
-        if len(ids) != 1:
-            return reply("clarification", "Please register one batch at a time.")
-        batch = store.register(ids[0], action["weight_kg"], action["composition"])
-        state["active_batch"] = batch["id"]
-        status = batch["status"].replace("_", " ").lower()
-        reason = batch["disposition_history"][-1]["reason"]
-        note = f" {reason}" if reason else ""
-        return reply("success", f"Batch {batch['id']} registered as {batch['classification'].lower()}. "
-                     f"Intake weight: {batch['weight_kg']:g} kg. Status: {status}.{note}")
+        return register(message, action, state, store, prior or {})
     if intent == "trace_output_lot":
         if not ids and re.search(r"\b(it|that lot|this lot)\b", message, re.I) and state.get("last_lot"):
             ids = [state["last_lot"]]
         if len(ids) != 1:
-            return reply("clarification", "Which output lot should I trace? Enter its ID, such as LOT-001.")
+            return reply("clarification", "Which output lot or batch should I trace? Enter its ID, such as LOT-001 or T101.")
+        if ids[0] not in store.overview()["output_lots"] and not ids[0].startswith("LOT-"):
+            return trace_forward(ids[0], state, store)
         lot, sources = store.trace(ids[0])
         state["last_lot"] = lot["id"]
         items = ", ".join(f"{source['id']} ({source['weight_kg']:g} kg received)" for source in sources)
@@ -71,18 +138,24 @@ def execute(message, action, state, store):
         fibre = batches[0]["classification"].lower()
         return reply("success", f"Mix eligible: {names} are available {fibre} batches.")
     state["pending"] = ids
-    return reply("pending_approval", f"Confirm creation of a simulated output lot from {names}? Type Confirm or Cancel.")
+    return reply("pending_approval", f"Confirm creation of a simulated output lot from {names}? Reply Confirm (or yes) or Cancel (or no).")
 
 
 def confirmation(message, state, store):
     """Resolve a confirmation or cancellation against the active proposal."""
-    normalized = message.strip().lower().rstrip(".!")
-    if normalized not in {"confirm", "cancel"}:
+    normalized = " ".join(message.strip().lower().rstrip(".!").split())
+    if normalized in CONFIRM_WORDS:
+        answer = "confirm"
+    elif normalized in CANCEL_WORDS:
+        answer = "cancel"
+    else:
         return None
     ids = state.pop("pending", None)
     if not ids:
+        if answer == "cancel" and state.pop("pending_intake", None):
+            return reply("success", "Batch registration cancelled. Nothing was saved.")
         return reply("clarification", "There is no output lot awaiting confirmation.")
-    if normalized == "cancel":
+    if answer == "cancel":
         return reply("success", "Output lot creation cancelled.")
     state.pop("last_pair", None)
     lot = store.create_output_lot(ids)

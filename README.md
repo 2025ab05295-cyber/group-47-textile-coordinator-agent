@@ -29,7 +29,8 @@ The header shows **Qwen3 active** after a successful model reply and **Demo fall
 if model interpretation fails. Confirmation and cancellation are handled by Python and
 do not call the model. Record the active interpreter when collecting evidence.
 
-Environment variables are listed in `.env.example`. Export the values you need in your shell.
+Environment variables are listed in `.env.example`; `OLLAMA_TIMEOUT` (default 30 s) sets how long
+to wait for Ollama before the demo fallback is used. Export the values you need in your shell.
 Run a single Flask process so the JSON write lock covers all requests. Use a different
 `BATCH_DATA_FILE` to create a fresh demo without losing existing records. A new file includes
 synthetic batches T102 (polyester) and T103 (cotton). Session references may reset on restart.
@@ -47,10 +48,13 @@ Persisted batches and lots remain available. The default development server list
 | Where did that lot come from? | T101 (50 kg) and T103 (30 kg) are shown. |
 | Register T104, unknown composition, 10 kg. | T104 is registered on hold. |
 | Hold T102 because the inspection is incomplete. | The hold and its reason are saved. |
+| Register T106, 20 kg. | Asks only for the fibre percentages; the ID and weight are kept. |
+| 100% polyester | T106 is registered without repeating the ID or weight. |
+| Trace T101 | Shows that T101 was consumed into LOT-001 (forward trace). |
 
 After a restart, `Trace LOT-001` should still return both source IDs. If approval is
-pending, send `Confirm` or `Cancel` as the next message. A different request clears the
-pending approval.
+pending, send `Confirm` (or `yes`, `ok`) or `Cancel` (or `no`) as the next message. A different
+request clears the pending approval. `Cancel` also abandons an intake that is still missing details.
 
 ## Architecture and demo policy
 
@@ -76,7 +80,10 @@ replies from the actual tool outcome and owns all classification, compatibility,
 - `conversation.py` handles references, clarification, tool dispatch, and confirmation.
 - `batches.py` owns the batch rules and writes intake and output together in one JSON file.
 
-Positive intake weight and unique IDs are required. Supplied fibre percentages must total 100%.
+Positive intake weight (kg or tonnes) and unique IDs are required. Model output is checked against
+the message: IDs, weight, percentages, status and reason must all be stated by the operator, and a
+field the model invents is discarded so the bot asks for it instead. Identifiers inside a reason or
+a supplier name are not treated as batch references. Supplied fibre percentages must total 100%.
 Two or more distinct available batches of the same supported pure fibre are eligible. Blends,
 unknowns, and other fibres are held. Holds and rejections require reasons. A held batch can
 return to available when it meets the policy and a release reason is supplied. Creating a lot
@@ -93,7 +100,9 @@ process. It assumes declared fibre composition as input.
 python -m unittest discover -s tests -v
 ```
 
-The suite covers the web routes, conversation context, persistence, and compatibility. It
+The suite (`test_workflow`, `test_conversation`, `test_interpretation`, `test_rules`,
+`test_traceability`) covers the web routes, conversation context, persistence, compatibility,
+JSON error responses, and forward and backward traceability. It
 also checks the Ollama request/response integration with a mocked model response. For live
 evidence, run the same scenarios against the pinned model in Prayogshala and capture actual
 outputs. Record the environment, prompts, package versions, elapsed times, and whether the
