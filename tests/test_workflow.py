@@ -74,12 +74,13 @@ class WorkflowTests(unittest.TestCase):
         self.ask("Register T104, unknown composition, 10 kg.")
         self.ask("Register T105, 70% cotton and 30% polyester, 15 kg.")
         self.assertIn("on hold", self.ask("Can I mix T103 with T104?", "failed"))
-        self.assertIn("cannot be released", self.ask("Release T105 because inspection completed.", "failed"))
+        self.assertIn("cannot be released", self.ask("Release T104 because inspection completed.", "failed"))
         self.ask("Hold T103 because inspection is pending.")
         self.ask("Release T103 because inspection completed.")
         batches = self.saved()["batches"]
         self.assertEqual(batches["T104"]["classification"], "UNKNOWN")
         self.assertEqual(batches["T105"]["classification"], "BLEND")
+        self.assertEqual(batches["T105"]["status"], "AVAILABLE")
         self.assertEqual([event["status"] for event in batches["T103"]["disposition_history"]],
                          ["AVAILABLE", "ON_HOLD", "AVAILABLE"])
 
@@ -131,3 +132,4 @@ class WorkflowTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

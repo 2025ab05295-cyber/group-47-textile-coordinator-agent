@@ -1,0 +1,7 @@
+{
+  "_comment": "Synthetic demo policy for Group 47. Not a real industry standard.",
+  "available_classes": ["COTTON", "POLYESTER", "BLEND"],
+  "compatible_pairs": [["COTTON", "COTTON"], ["POLYESTER", "POLYESTER"], ["BLEND", "BLEND"]],
+  "blend_fibres": ["cotton", "polyester"],
+  "blend_tolerance_pct": 10
+}

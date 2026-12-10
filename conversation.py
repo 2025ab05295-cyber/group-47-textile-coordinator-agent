@@ -101,7 +101,7 @@ def execute(message, action, state, store):
         return reply("failed", action["error"])
     ids = action["ids"]
     if intent == "help":
-        return reply("clarification", "Try registering a batch, checking a mix, putting a batch on hold, or tracing an output lot.")
+        return reply("clarification", "Try registering a batch, checking a mix, putting a batch on hold, asking for a batch status, or tracing an output lot.")
     if intent == "register_batch":
         return register(message, action, state, store, prior or {})
     if intent == "trace_output_lot":
@@ -124,6 +124,29 @@ def execute(message, action, state, store):
         state["active_batch"] = batch["id"]
         status = batch["status"].replace("_", " ").lower()
         return reply("success", f"Batch {batch['id']} is now {status}. Reason: {batch['disposition_history'][-1]['reason']}")
+    if intent == "list_batches":
+        status = action.get("status")
+        batches = store.list_batches(status)
+        label = status.lower().replace("_", " ") if status else "registered"
+        if not batches:
+            return reply("success", f"No {label} batches found.")
+        lines = "; ".join(f"{b['id']} ({b['classification'].lower()}, {b['weight_kg']:g} kg, "
+                          f"{b['status'].lower().replace('_', ' ')})" for b in batches)
+        return reply("success", f"{len(batches)} {label} batch(es): {lines}.")
+    if intent in {"query_batch", "explain_disposition"}:
+        ids = reference_ids(message, ids, state)
+        if len(ids) != 1:
+            return reply("clarification", "Which batch do you mean? Enter one batch ID, such as T101.")
+        batch = store.get(ids[0])
+        state["active_batch"] = batch["id"]
+        status = batch["status"].lower().replace("_", " ")
+        if intent == "query_batch":
+            fibres = ", ".join(f"{p:g}% {n}" for n, p in batch["composition"].items()) or "unknown composition"
+            return reply("success", f"Batch {batch['id']}: {batch['classification'].lower()} ({fibres}), "
+                                    f"{batch['weight_kg']:g} kg received, status {status}.")
+        steps = "; ".join(h["status"].lower().replace("_", " ")
+                          + (f" ({h['reason']})" if h["reason"] else "") for h in batch["disposition_history"])
+        return reply("success", f"Batch {batch['id']} is {status}. History: {steps}.")
     ids = reference_ids(message, ids, state, pair=True)
     # A failed or ambiguous mix must not leave an older pair ready for "mix it".
     state.pop("last_pair", None)
